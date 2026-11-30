@@ -28,6 +28,7 @@ float centreDistance(const Tank& t, float x, float y) { return std::hypot(x - t.
 
 void Planner::start(const Match& m, int tank, Rng& rng, AiMemory& memory, bool noise) {
     tank_ = tank;
+    scooping_ = false;
     const std::vector<Tank>& tanks = m.tanks();
     const Tank& me = tanks[size_t(tank)];
     const Control skill = m.control(tank);
@@ -62,7 +63,7 @@ void Planner::start(const Match& m, int tank, Rng& rng, AiMemory& memory, bool n
     const Tank& tgt = tanks[size_t(target)];
 
     // Weapon.
-    auto has = [&](Weapon w) { return me.ammo[size_t(w)] != 0; };
+    auto has = [&](Weapon w) { return m.available(tank, int(w)); };
     int crowd = 0;  // other enemies close to the target
     for (size_t k = 0; k < tanks.size(); ++k)
         if (int(k) != tank && int(k) != target && tanks[k].alive && std::fabs(tanks[k].x - tgt.x) < 110.f) ++crowd;
@@ -78,6 +79,15 @@ void Planner::start(const Match& m, int tank, Rng& rng, AiMemory& memory, bool n
         else if (has(Weapon::Heavy) && r < (hard ? 0.65f : 0.4f)) w = Weapon::Heavy;
         else if (has(Weapon::Cluster) && r < (hard ? 0.85f : 0.6f)) w = Weapon::Cluster;
         else if (has(Weapon::Mud) && tgt.y > me.y + 50.f && r < 0.95f) w = Weapon::Mud;  // bury it from above
+    }
+    // Trapped under dirt (suffocating, or the barrel is blocked at most
+    // angles, so a shell would backfire): dig out and throw the mud.
+    int blocked = 0;
+    for (int a = 0; a <= 180; a += 10) blocked += m.muzzleBlocked(tank, float(a)) ? 1 : 0;
+    scooping_ = (m.covered(tank) || blocked * 2 > 19) && has(Weapon::Scoop);
+    if (scooping_) {
+        w = Weapon::Scoop;
+        m.scoopTerrain(tank, afterScoop_);
     }
     plan_.weapon = int(w);
     safeRadius_ = weaponInfo(int(w)).radius + 18.f;
@@ -112,7 +122,7 @@ void Planner::start(const Match& m, int tank, Rng& rng, AiMemory& memory, bool n
 bool Planner::work(const Match& m, int budget) {
     while (budget-- > 0 && stage_ != Stage::Done) {
         if (next_ >= queue_.size()) {
-            advance();
+            advance(m);
             continue;
         }
         Cand& c = queue_[next_++];
@@ -123,7 +133,7 @@ bool Planner::work(const Match& m, int budget) {
 }
 
 float Planner::evaluate(const Match& m, float angle, float power) const {
-    const ShotTrace tr = m.traceShot(tank_, angle, power);
+    const ShotTrace tr = m.traceShot(tank_, angle, power, nullptr, scooping_ ? &afterScoop_ : nullptr);
     if (!tr.impact) return 1e6f;
     const Tank& me = m.tanks()[size_t(tank_)];
     const Tank& tgt = m.tanks()[size_t(plan_.target)];
@@ -156,7 +166,7 @@ void Planner::consider(const Cand& c) {
     if (best_.size() > 4) best_.pop_back();
 }
 
-void Planner::advance() {
+void Planner::advance(const Match& m) {
     if (stage_ == Stage::Coarse) {
         queue_.clear();
         next_ = 0;
@@ -170,6 +180,8 @@ void Planner::advance() {
         return;
     }
     plan_.angle = std::clamp(bestRefined_.angle + noiseAngle_, 0.f, 180.f);
+    // Aiming error never swings the barrel into the dirt (a shell would backfire).
+    if (m.muzzleBlocked(tank_, plan_.angle)) plan_.angle = bestRefined_.angle;
     plan_.power = std::clamp(bestRefined_.power + noisePower_, kMinPower, 100.f);
     plan_.score = bestRefined_.score;
     stage_ = Stage::Done;

@@ -184,13 +184,45 @@ int Terrain::deposit(float x, float y, uint8_t color, int cells) {
     return placed;
 }
 
-void Terrain::carveLine(float x0, float y0, float x1, float y1, float r) {
-    const float len = std::hypot(x1 - x0, y1 - y0);
-    const int steps = std::max(1, int(std::ceil(len)));
-    for (int i = 0; i <= steps; ++i) {
-        const float t = float(i) / float(steps);
-        carve(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, r);
+int Terrain::scoopable(float cx, float cy, float r, int yEnd, int capacity) const {
+    const int x0 = std::max(0, int(std::floor(cx - r))), x1 = std::min(W - 1, int(std::ceil(cx + r)));
+    const int y0 = std::max(0, int(std::floor(cy - r))), y1 = std::min({H - 1, int(std::ceil(cy + r)), yEnd - 1});
+    const float r2 = r * r;
+    int count = 0;
+    for (int y = y0; y <= y1; ++y) {
+        const float dy = float(y) + 0.5f - cy;
+        for (int x = x0; x <= x1; ++x) {
+            const float dx = float(x) + 0.5f - cx;
+            const uint8_t v = cells_[size_t(y) * W + size_t(x)];
+            if (dx * dx + dy * dy <= r2 && (isMud(v) || isLoose(v)) && ++count >= capacity) return count;
+        }
     }
+    return count;
+}
+
+int Terrain::scoop(float cx, float cy, float r, int yEnd, int capacity) {
+    const int x0 = std::max(0, int(std::floor(cx - r))), x1 = std::min(W - 1, int(std::ceil(cx + r)));
+    const int y0 = std::max(0, int(std::floor(cy - r))), y1 = std::min({H - 1, int(std::ceil(cy + r)), yEnd - 1});
+    const float r2 = r * r;
+    struct Cell {
+        float d2;
+        int x, y;
+    };
+    std::vector<Cell> cells;
+    for (int y = y0; y <= y1; ++y) {
+        const float dy = float(y) + 0.5f - cy;
+        for (int x = x0; x <= x1; ++x) {
+            const float dx = float(x) + 0.5f - cx;
+            const uint8_t v = cells_[size_t(y) * W + size_t(x)];
+            if (dx * dx + dy * dy <= r2 && (isMud(v) || isLoose(v))) cells.push_back(Cell{dx * dx + dy * dy, x, y});
+        }
+    }
+    const size_t n = std::min(cells.size(), size_t(std::max(0, capacity)));
+    // Nearest first; ties in scan order, so the result is deterministic.
+    std::stable_sort(cells.begin(), cells.end(), [](const Cell& a, const Cell& b) { return a.d2 < b.d2; });
+    for (size_t i = 0; i < n; ++i) put(cells[i].x, cells[i].y, kAir);
+    if (n) wake(x0 - 2, x1 + 2);
+    return int(n);
 }
 
 int Terrain::addMud(float cx, float cy, float r) {

@@ -18,16 +18,23 @@ namespace mud {
 
 // ---------------------------------------------------------------- setup
 
-enum class Weapon : int { Shell, Heavy, Cluster, Mud };
-constexpr int kWeaponCount = 4;
+// Scoop picks up mud and loose dirt around the tank and throws it as a mud
+// ball; it is how a buried tank digs itself out.
+enum class Weapon : int { Shell, Heavy, Cluster, Mud, Scoop };
+constexpr int kWeaponCount = 5;
 
 struct WeaponInfo {
     const char* name;
     int ammo;      // per round; -1 = unlimited
-    float radius;  // blast radius (or mud ball radius), world pixels
-    float damage;  // damage at the centre of the blast
+    float radius;  // blast radius (mud ball radius; how far a scoop reaches), world pixels
+    float damage;  // damage at the centre of the blast (a mud ball's direct hit)
 };
 const WeaponInfo& weaponInfo(int weapon);
+inline bool explosive(int weapon) { return weapon != int(Weapon::Mud) && weapon != int(Weapon::Scoop); }
+
+constexpr int kScoopCapacity = 1400;  // most cells one scoop picks up
+constexpr int kMinScoop = 40;         // fewer than this and there is nothing to scoop
+constexpr float kSuffocation = 10.f;  // damage to a covered tank at the start of each of its turns
 
 enum class Control : int { Human, CpuEasy, CpuNormal, CpuHard };
 constexpr int kControlCount = 4;
@@ -71,9 +78,13 @@ struct Tank {
     bool alive = true;
     bool falling = false;
     float fallSpeed = 0.f, fallAcc = 0.f, fallFrom = 0.f;
+    bool sliding = false;  // less than half its base on the ground: slides off the overhang
+    float slideSpeed = 0.f, slideAcc = 0.f;
+    float slid = 0.f;      // distance of the current slide; costs that much health when it ends
     int weapon = 0;
     std::array<int, kWeaponCount> ammo{};
     int lastHitBy = -1;  // who to credit if this tank dies
+    int buriedBy = -1;   // whose shot last covered it (credited for suffocation)
 };
 
 struct Projectile {
@@ -83,8 +94,7 @@ struct Projectile {
     float x = 0.f, y = 0.f, vx = 0.f, vy = 0.f;
     float age = 0.f;
     bool bomblet = false;  // cluster fragment
-    bool boring = false;   // fired from inside dirt: tunnels out, losing speed
-    float boreX = 0.f, boreY = 0.f;
+    int load = 0;          // cells of mud a scoop carries
 };
 
 // A clump of dirt (or mud) blown out of a crater. It flies ballistically and,
@@ -107,13 +117,18 @@ enum class Phase {
     MatchOver,
 };
 
-enum class EventType { TurnStart, Fire, Bore, Split, Explode, MudSplat, TankHit, TankLand, TankDeath, RoundOver, MatchOver };
+// Scoop: a tank scooped up mud (amount = cells). Backfire: a shell was fired
+// with its muzzle in dirt and blows up there. Suffocate: a covered tank
+// starts its turn and takes damage (amount).
+enum class EventType {
+    TurnStart, Fire, Scoop, Backfire, Suffocate, Split, Explode, MudSplat, TankHit, TankLand, TankDeath, RoundOver, MatchOver
+};
 
 // Things the front end may want to show or play.
 struct Event {
     EventType type = EventType::TurnStart;
     float x = 0.f, y = 0.f, r = 0.f;
-    float amount = 0.f;    // damage dealt (TankHit, TankLand), cells carved (Explode); fall height in r for TankLand
+    float amount = 0.f;    // damage dealt (TankHit, TankLand, Suffocate), cells carved (Explode) or scooped (Scoop); fall height in r for TankLand
     int tank = -1;         // tank involved (shooter for Fire/Explode, victim for hits)
     int other = -1;        // killer (TankDeath)
     int weapon = 0;        // -1 for a tank blowing up
@@ -171,13 +186,21 @@ public:
     const std::vector<PlayerScore>& scores() const { return scores_; }
     int roundWinner() const { return roundWinner_; }  // -1: nobody survived
     int matchWinner() const;                           // -1: tie
-    bool buried(int tank) const;                       // muzzle inside dirt
+    bool buried(int tank) const;                       // muzzle inside dirt: a shell would backfire
+    bool muzzleBlocked(int tank, float angle) const;   // ... at that barrel angle
+    bool covered(int tank) const;                      // the whole tank is under dirt: it suffocates
+    int scoopLoad(int tank) const;                     // cells a scoop would pick up now
+    bool available(int tank, int weapon) const;        // has ammo (and, for a scoop, something to scoop)
+    float footing(int tank) const;                     // share of the treads with ground under them (0..1)
 
     std::vector<Event> takeEvents();
 
-    // Ballistics shared by real shots and the AI's search.
+    // Ballistics shared by real shots and the AI's search. `world` traces
+    // over other terrain, such as the ground after a scoop (scoopTerrain).
     Projectile makeProjectile(int tank, float angle, float power, int weapon) const;
-    ShotTrace traceShot(int tank, float angle, float power, std::vector<float>* path = nullptr) const;
+    ShotTrace traceShot(int tank, float angle, float power, std::vector<float>* path = nullptr,
+                        const Terrain* world = nullptr) const;
+    void scoopTerrain(int tank, Terrain& out) const;  // the terrain as it would be after this tank scoops
 
     // Test hook.
     Tank& tankForTest(int i) { return tanks_[size_t(i)]; }
@@ -204,8 +227,11 @@ private:
     void killNext();
     void updateTanks();
     bool supported(const Tank& t) const;
+    int footingSides(const Tank& t, int& left, int& right) const;
+    void slide(int tank);
+    void endSlide(int tank);
     void land(int tank);
-    Step stepProjectile(Projectile& p, Hit& hit) const;
+    Step stepProjectile(Projectile& p, Hit& hit, const Terrain& world) const;
     void explodeProjectile(const Projectile& p, const Hit& hit);
     void split(const Projectile& p, std::vector<Projectile>& out);
     void blast(float x, float y, float r, float damage, int owner, int direct, int weapon);
@@ -226,6 +252,7 @@ private:
     std::vector<PlayerScore> scores_;
     std::vector<AiMemory> memory_;
     std::vector<Event> events_;
+    std::vector<char> coveredAtTurn_;  // which tanks were covered when the turn began
 
     Phase phase_ = Phase::Between;
     float phaseTime_ = 0.f;

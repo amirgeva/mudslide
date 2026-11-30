@@ -214,6 +214,167 @@ void testHumanMud() {
     CHECK(countUnstable(m.terrain()) == 0, "terrain should be at rest after the turn");
 }
 
+// Plays the match until `who` is aiming, collecting the events on the way.
+std::vector<Event> runUntilAiming(Match& m, int who) {
+    std::vector<Event> events;
+    for (int i = 0; i < 8000 && !(m.phase() == Phase::Aiming && m.active() == who); ++i) {
+        m.update(kTick);
+        for (const Event& e : m.takeEvents()) events.push_back(e);
+    }
+    return events;
+}
+
+const Event* findEvent(const std::vector<Event>& events, EventType type) {
+    for (const Event& e : events)
+        if (e.type == type) return &e;
+    return nullptr;
+}
+
+// Heaps mud on a tank until, once it has settled, the tank is covered (wet
+// mud slumps off open ground, so it can take a few heaps).
+void bury(Match& m, int tank) {
+    const Tank& t = m.tanks()[size_t(tank)];
+    for (int k = 0; k < 8 && !m.covered(tank); ++k) {
+        m.terrain().addMud(t.x, t.y - 8.f, 30.f + 4.f * float(k));
+        m.terrain().settleAll();
+    }
+}
+
+int mudAround(const Match& m, const Tank& t) {
+    int n = 0;
+    for (int y = int(t.y) - 30; y < int(t.y); ++y)
+        for (int x = int(t.x) - 20; x <= int(t.x) + 20; ++x) n += isMud(m.terrain().at(x, y)) ? 1 : 0;
+    return n;
+}
+
+// Burial has a price: a covered tank suffocates every turn (credited to
+// whoever buried it), a shell fired from inside dirt backfires, and the mud
+// scoop digs a tank out by throwing the mud away.
+void testBurial() {
+    std::printf("burial: suffocation, backfire and the mud scoop\n");
+    MatchSetup s;
+    s.players = {PlayerSetup{"A", Control::Human}, PlayerSetup{"B", Control::Human}};
+    s.wind = 0;
+    s.rounds = 1;
+    s.seed = 21;
+    Match m(s);
+    for (int i = 0; i < 2000 && !m.humanAiming(); ++i) m.update(kTick);
+    const int me = m.active(), other = 1 - me;
+    const Tank& mine = m.tanks()[size_t(me)];
+    const Tank& theirs = m.tanks()[size_t(other)];
+
+    // Bury the other tank during my turn, then fire a harmless shot.
+    bury(m, other);
+    m.terrain().settleAll();
+    CHECK(m.covered(other), "a tank under a mud heap should count as covered");
+    CHECK(!m.covered(me), "my tank is in the open");
+    CHECK(!m.available(me, int(Weapon::Scoop)), "nothing to scoop in the open");
+    float bestA = 90.f, bestP = 50.f, bestD = -1.f;
+    for (float a = 1.f; a < 180.f; a += 2.f)
+        for (float p = 20.f; p <= 80.f; p += 2.f) {
+            const ShotTrace tr = m.traceShot(me, a, p);
+            if (!tr.impact || tr.tankHit >= 0) continue;
+            const float d = std::min(std::fabs(tr.x - mine.x), std::fabs(tr.x - theirs.x));
+            if (d > bestD) {
+                bestD = d;
+                bestA = a;
+                bestP = p;
+            }
+        }
+    m.adjustAim(bestA - mine.angle, bestP - mine.power);
+    m.fire();
+    std::vector<Event> ev = runUntilAiming(m, other);
+    const Event* suffocate = findEvent(ev, EventType::Suffocate);
+    CHECK(suffocate && suffocate->tank == other, "the covered tank should suffocate at the start of its turn");
+    CHECK(std::fabs(theirs.health - (kMaxHealth - kSuffocation)) < 0.01f, "suffocation should cost %.0f HP (health %.1f)",
+          double(kSuffocation), double(theirs.health));
+    CHECK(theirs.buriedBy == me && theirs.lastHitBy == me, "suffocation should be credited to whoever buried it");
+
+    // The buried tank scoops itself out; the mud lands somewhere else.
+    CHECK(m.available(other, int(Weapon::Scoop)), "a buried tank should be able to scoop");
+    m.selectWeapon(int(Weapon::Scoop));
+    CHECK(theirs.weapon == int(Weapon::Scoop), "mud scoop not selected");
+    const int mudBefore = mudAround(m, theirs);
+    const float hpBefore = theirs.health;
+    m.adjustAim((theirs.x < mine.x ? 45.f : 135.f) - theirs.angle, 70.f - theirs.power);
+    m.fire();
+    ev = runUntilAiming(m, me);
+    const Event* scoop = findEvent(ev, EventType::Scoop);
+    CHECK(scoop && scoop->amount >= float(kMinScoop), "the scoop should pick up mud");
+    CHECK(findEvent(ev, EventType::MudSplat), "the scooped mud should land as a mud ball");
+    CHECK(!findEvent(ev, EventType::Backfire), "a scoop never backfires");
+    const int mudAfter = mudAround(m, theirs);
+    std::printf("  scooped %.0f cells; mud around the tank %d -> %d\n", scoop ? double(scoop->amount) : 0.0, mudBefore,
+                mudAfter);
+    CHECK(mudAfter * 2 < mudBefore, "the scoop should clear most of the mud around the tank");
+    CHECK(theirs.health >= hpBefore, "scooping should not hurt the scooper");
+
+    // Now bury me and fire a shell: it blows up in the barrel.
+    bury(m, me);
+    m.terrain().settleAll();
+    CHECK(m.buried(me), "my muzzle should be in the mud");
+    m.selectWeapon(int(Weapon::Shell));
+    m.fire();
+    ev = runUntilAiming(m, other);
+    CHECK(findEvent(ev, EventType::Backfire), "a shell fired from inside mud should backfire");
+    std::printf("  backfire left the shooter at %.0f HP\n", double(mine.health));
+    CHECK(mine.health <= kMaxHealth - 20.f, "a backfire should hurt the shooter (health %.1f)", double(mine.health));
+}
+
+// A tank left with less than half its base on the ground slides off the
+// overhang, and one on its starting pad stays put.
+void testSlide() {
+    std::printf("tanks slide off overhangs\n");
+    MatchSetup s;
+    s.players = {PlayerSetup{"A", Control::Human}, PlayerSetup{"B", Control::Human}};
+    s.wind = 0;
+    s.rounds = 1;
+    s.seed = 21;
+    Match m(s);
+    for (int i = 0; i < 2000 && !m.humanAiming(); ++i) m.update(kTick);
+    const int me = m.active();
+    const Tank& t = m.tanks()[size_t(me)];
+    const float x0 = t.x, y0 = t.y;
+    for (int i = 0; i < 240; ++i) m.update(kTick);
+    CHECK(t.x == x0 && t.y == y0 && !t.sliding, "a tank on its pad should not move");
+    CHECK(m.footing(me) >= 0.99f, "a tank on its pad should stand on its whole base (%.2f)", double(m.footing(me)));
+
+    // Blow away the ground under the right part of the treads.
+    const float side = t.x < float(kWorldW) / 2.f ? 1.f : -1.f;
+    m.terrain().carve(t.x + side * 12.f, t.y + 8.f, 16.f);
+    CHECK(m.footing(me) < 0.5f, "the carve should leave less than half the base (%.2f)", double(m.footing(me)));
+    bool slid = false;
+    for (int i = 0; i < 1200; ++i) {
+        m.update(kTick);
+        slid = slid || t.sliding;
+    }
+    std::printf("  slid from x %.0f to %.0f, y %.0f to %.0f; footing %.2f; health %.0f\n", double(x0), double(t.x),
+                double(y0), double(t.y), double(m.footing(me)), double(t.health));
+    CHECK(slid, "the tank should have slid");
+    // At least a point of health per pixel slid sideways (drops add more, and so does a fall).
+    CHECK(t.health <= kMaxHealth - std::fabs(t.x - x0), "sliding should cost health (%.0f HP after %.0f px)",
+          double(t.health), double(std::fabs(t.x - x0)));
+    CHECK((t.x - x0) * side > 2.f && t.y > y0, "the tank should slide toward the overhang and down");
+    CHECK(!t.sliding && !t.falling && m.footing(me) >= 0.5f, "the tank should come to rest with a proper footing");
+}
+
+// A CPU that starts its turn buried digs itself out with the scoop.
+void testCpuScoops() {
+    std::printf("buried CPU uses the mud scoop\n");
+    Match m(cpuSetup(2, 7, 0, 1));
+    const int who = m.active();
+    bury(m, who);
+    m.terrain().settleAll();
+    CHECK(m.covered(who), "the CPU tank should be covered");
+    int weapon = -1;
+    for (int i = 0; i < 8000 && weapon < 0; ++i) {
+        m.update(kTick);
+        for (const Event& e : m.takeEvents())
+            if (e.type == EventType::Fire && e.tank == who) weapon = e.weapon;
+    }
+    CHECK(weapon == int(Weapon::Scoop), "a buried CPU should scoop (it fired weapon %d)", weapon);
+}
+
 // A heavy shell into open ground: most of the crater must come back down as
 // loose soil around it rather than vanish.
 void testDirtThrown() {
@@ -272,7 +433,7 @@ void testMatches(int count) {
         Match m(cpuSetup(players, seed, 1 + i % 3, 3));
         const auto start = std::chrono::steady_clock::now();
         float simTime = 0.f;
-        int shots = 0, explosions = 0, splats = 0;
+        int shots = 0, explosions = 0, splats = 0, suffocations = 0, scoops = 0, backfires = 0;
         long maxLoose = 0;
         while (m.phase() != Phase::MatchOver && simTime < 4000.f) {
             m.update(1.f / 30.f);
@@ -281,6 +442,9 @@ void testMatches(int count) {
                 shots += e.type == EventType::Fire;
                 explosions += e.type == EventType::Explode;
                 splats += e.type == EventType::MudSplat;
+                suffocations += e.type == EventType::Suffocate;
+                scoops += e.type == EventType::Scoop;
+                backfires += e.type == EventType::Backfire;
             }
             if (m.phase() == Phase::RoundOver) {
                 long loose = 0;
@@ -295,9 +459,10 @@ void testMatches(int count) {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         int wins = 0;
         for (const PlayerScore& sc : m.scores()) wins += sc.roundWins;
-        std::printf("  seed %llu, %d players: %d shots, %d blasts, %d mud, %.0f s of play in %.2f s, winner %d, loose dirt %ld\n",
-                    (unsigned long long)seed, players, shots, explosions, splats, simTime, secs, m.matchWinner(),
-                    maxLoose);
+        std::printf("  seed %llu, %d players: %d shots, %d blasts, %d mud, %d suffocations, %d scoops, %d backfires, "
+                    "%.0f s of play in %.2f s, winner %d, loose dirt %ld\n",
+                    (unsigned long long)seed, players, shots, explosions, splats, suffocations, scoops, backfires, simTime,
+                    secs, m.matchWinner(), maxLoose);
         CHECK(m.phase() == Phase::MatchOver, "seed %llu did not finish", (unsigned long long)seed);
         CHECK(wins <= m.rounds(), "%d round wins in %d rounds", wins, m.rounds());
         CHECK(explosions > 0 && maxLoose > 0, "blasts should leave loose dirt around");
@@ -312,6 +477,9 @@ int main(int argc, char** argv) {
     testBallistics();
     testAi();
     testHumanMud();
+    testBurial();
+    testSlide();
+    testCpuScoops();
     testDirtThrown();
     testMatches(matches);
     if (g_failures) {

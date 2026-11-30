@@ -10,7 +10,9 @@ constexpr float kPi = 3.14159265358979f;
 constexpr float kDeg = kPi / 180.f;
 constexpr float kSideMargin = 200.f;   // a shell this far past the edge is gone
 constexpr float kBlastTime = 0.40f;    // let a fireball play before dirt falls
-constexpr float kBoreDrag = 0.986f;    // speed kept per pixel tunnelled through dirt
+constexpr float kScoopReach = 26.f;    // a scoop takes dirt this close to the tank's middle
+constexpr float kCoverFraction = 0.9f; // share of a tank's box that must be dirt for it to suffocate
+constexpr int kFootDepth = 4;          // ground this far below the treads still holds the tank (slopes up to ~25 deg)
 constexpr float kBombletRadius = 15.f;
 constexpr float kBombletDamage = 20.f;
 constexpr float kDeathRadius = 32.f;
@@ -27,6 +29,7 @@ const WeaponInfo kWeapons[kWeaponCount] = {
     {"HEAVY SHELL", 2, 44.f, 58.f},
     {"CLUSTER", 2, 24.f, 30.f},  // if it lands before bursting
     {"MUD BALL", 3, 40.f, 10.f},
+    {"MUD SCOOP", -1, kScoopReach, 6.f},
 };
 const char* const kControlNames[kControlCount] = {"HUMAN", "CPU EASY", "CPU NORMAL", "CPU HARD"};
 const char* const kWindNames[kWindLevels] = {"OFF", "CALM", "BREEZY", "GALE"};
@@ -78,11 +81,44 @@ int Match::matchWinner() const {
     return tie ? -1 : best;
 }
 
-bool Match::buried(int tank) const {
+bool Match::buried(int tank) const { return muzzleBlocked(tank, tanks_[size_t(tank)].angle); }
+
+bool Match::muzzleBlocked(int tank, float angle) const {
     const Tank& t = tanks_[size_t(tank)];
-    const float a = t.angle * kDeg;
+    const float a = angle * kDeg;
     const float mx = t.x + std::cos(a) * kBarrelLen, my = t.y - kPivotH - std::sin(a) * kBarrelLen;
     return terrain_.solid(int(std::floor(mx)), int(std::floor(my)));
+}
+
+// The tank's hit box and the two rows above it are (almost) all dirt.
+bool Match::covered(int tank) const {
+    const Tank& t = tanks_[size_t(tank)];
+    if (!t.alive) return false;
+    const int x0 = int(std::floor(t.x - kTankHalfW)), x1 = int(std::floor(t.x + kTankHalfW));
+    const int y0 = int(t.y - kTankH) - 2, y1 = int(t.y) - 1;
+    int solid = 0, total = 0;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            ++total;
+            solid += terrain_.solid(x, y) ? 1 : 0;
+        }
+    return float(solid) >= kCoverFraction * float(total);
+}
+
+int Match::scoopLoad(int tank) const {
+    const Tank& t = tanks_[size_t(tank)];
+    return terrain_.scoopable(t.x, t.y - 7.f, kScoopReach, int(t.y), kScoopCapacity);
+}
+
+bool Match::available(int tank, int weapon) const {
+    if (weapon < 0 || weapon >= kWeaponCount || tanks_[size_t(tank)].ammo[size_t(weapon)] == 0) return false;
+    return weapon != int(Weapon::Scoop) || scoopLoad(tank) >= kMinScoop;
+}
+
+void Match::scoopTerrain(int tank, Terrain& out) const {
+    const Tank& t = tanks_[size_t(tank)];
+    out = terrain_;
+    out.scoop(t.x, t.y - 7.f, kScoopReach, int(t.y), kScoopCapacity);
 }
 
 std::vector<Event> Match::takeEvents() {
@@ -199,8 +235,28 @@ void Match::beginTurn() {
     ++turnInRound_;
     if (turnInRound_ > 1) wind_ = std::clamp(wind_ + rng_.gauss() * 0.2f * maxWind(), -maxWind(), maxWind());
     Tank& t = tanks_[size_t(active_)];
-    if (t.ammo[size_t(t.weapon)] == 0) t.weapon = 0;
     shooter_ = active_;
+    coveredAtTurn_.assign(tanks_.size(), 0);
+    for (int k = 0; k < playerCount(); ++k) coveredAtTurn_[size_t(k)] = covered(k) ? 1 : 0;
+
+    // A tank under dirt is suffocating: it loses health every turn until it
+    // digs itself out. The kill goes to whoever buried it.
+    if (coveredAtTurn_[size_t(active_)]) {
+        damage(active_, kSuffocation, t.buriedBy >= 0 ? t.buriedBy : active_);
+        Event s;
+        s.type = EventType::Suffocate;
+        s.tank = active_;
+        s.x = t.x;
+        s.y = t.y - kTankH;
+        s.amount = kSuffocation;
+        push(s);
+        if (t.health <= 0.f) {
+            setPhase(Phase::Dying);
+            return;
+        }
+    }
+
+    if (!available(active_, t.weapon)) t.weapon = 0;
     planReady_ = false;
     cpuSettledAt_ = -1.f;
     if (isCpu(active_)) planner_.start(*this, active_, rng_, memory_[size_t(active_)], aiNoise_);
@@ -267,9 +323,8 @@ void Match::adjustAim(float dAngle, float dPower) {
 }
 
 void Match::selectWeapon(int weapon) {
-    if (!humanAiming() || weapon < 0 || weapon >= kWeaponCount) return;
-    Tank& t = tanks_[size_t(active_)];
-    if (t.ammo[size_t(weapon)] != 0) t.weapon = weapon;
+    if (!humanAiming()) return;
+    if (available(active_, weapon)) tanks_[size_t(active_)].weapon = weapon;
 }
 
 void Match::cycleWeapon(int dir) {
@@ -277,7 +332,7 @@ void Match::cycleWeapon(int dir) {
     Tank& t = tanks_[size_t(active_)];
     for (int k = 1; k <= kWeaponCount; ++k) {
         const int w = ((t.weapon + dir * k) % kWeaponCount + kWeaponCount) % kWeaponCount;
-        if (t.ammo[size_t(w)] != 0) {
+        if (available(active_, w)) {
             t.weapon = w;
             return;
         }
@@ -297,7 +352,7 @@ void Match::cpuAim() {
     if (!planReady_) {
         plan_ = planner_.plan();
         planReady_ = true;
-        if (t.ammo[size_t(plan_.weapon)] != 0) t.weapon = plan_.weapon;
+        if (available(active_, plan_.weapon)) t.weapon = plan_.weapon;
     }
     if (phaseTime_ < 0.5f) return;
     // Swing the turret and power over to the plan, then fire.
@@ -316,10 +371,34 @@ void Match::cpuAim() {
 void Match::launch() {
     Tank& t = tanks_[size_t(active_)];
     int w = t.weapon;
-    if (t.ammo[size_t(w)] == 0) w = t.weapon = 0;
+    if (!available(active_, w)) w = t.weapon = 0;
     if (t.ammo[size_t(w)] > 0) --t.ammo[size_t(w)];
+
+    // A scoop digs the mud out from around the tank and throws it.
+    int load = 0;
+    if (w == int(Weapon::Scoop)) {
+        load = terrain_.scoop(t.x, t.y - 7.f, kScoopReach, int(t.y), kScoopCapacity);
+        Event s;
+        s.type = EventType::Scoop;
+        s.tank = active_;
+        s.x = t.x;
+        s.y = t.y - 7.f;
+        s.amount = float(load);
+        push(s);
+    }
+    // A shell cannot get out through dirt: it goes off in the barrel's mouth
+    // (on the first step of its flight), right next to the shooter.
+    if (explosive(w) && buried(active_)) {
+        Event b;
+        b.type = EventType::Backfire;
+        b.tank = active_;
+        b.x = t.x;
+        b.y = t.y - kPivotH;
+        push(b);
+    }
     Projectile p = makeProjectile(active_, t.angle, t.power, w);
     p.id = nextId_++;
+    p.load = load;
     projectiles_.push_back(p);
     shooter_ = active_;
     Event e;
@@ -347,15 +426,17 @@ Projectile Match::makeProjectile(int tank, float angle, float power, int weapon)
     const float v = std::clamp(power, 0.f, 100.f) / 100.f * kMaxSpeed;
     p.vx = dx * v;
     p.vy = dy * v;
-    p.boring = terrain_.solid(int(std::floor(p.x)), int(std::floor(p.y)));
-    p.boreX = p.x;
-    p.boreY = p.y;
     return p;
 }
 
 // One tick of flight, checked pixel by pixel so nothing tunnels through thin
-// ground or a tank.
-Match::Step Match::stepProjectile(Projectile& p, Hit& hit) const {
+// ground or a tank. A shot that starts inside dirt hits it on the first pixel.
+Match::Step Match::stepProjectile(Projectile& p, Hit& hit, const Terrain& world) const {
+    if (p.age == 0.f && world.solid(int(std::floor(p.x)), int(std::floor(p.y)))) {
+        p.age += kTick;  // fired from inside dirt: it goes off at the muzzle
+        hit = Hit{p.x, p.y, -1};
+        return Step::Impact;
+    }
     p.vx += wind_ * kTick;
     p.vy += kGravity * kTick;
     float dx = p.vx * kTick, dy = p.vy * kTick;
@@ -367,19 +448,10 @@ Match::Step Match::stepProjectile(Projectile& p, Hit& hit) const {
         p.x += dx;
         p.y += dy;
         if (p.x < -kSideMargin || p.x > float(kWorldW) + kSideMargin || p.y > float(kWorldH) + 40.f) return Step::Lost;
-        if (terrain_.solid(int(std::floor(p.x)), int(std::floor(p.y)))) {
-            if (p.boring) {
-                // Fired from inside dirt: drill out, losing speed.
-                p.vx *= kBoreDrag;
-                p.vy *= kBoreDrag;
-                dx *= kBoreDrag;
-                dy *= kBoreDrag;
-                if (p.vx * p.vx + p.vy * p.vy > 40.f * 40.f) continue;
-            }
+        if (world.solid(int(std::floor(p.x)), int(std::floor(p.y)))) {
             hit = Hit{p.x, p.y, -1};
             return Step::Impact;
         }
-        p.boring = false;
         for (size_t k = 0; k < tanks_.size(); ++k) {
             const Tank& t = tanks_[k];
             if (!t.alive) continue;
@@ -393,13 +465,13 @@ Match::Step Match::stepProjectile(Projectile& p, Hit& hit) const {
     return Step::Flying;
 }
 
-ShotTrace Match::traceShot(int tank, float angle, float power, std::vector<float>* path) const {
+ShotTrace Match::traceShot(int tank, float angle, float power, std::vector<float>* path, const Terrain* world) const {
     Projectile p = makeProjectile(tank, angle, power, 0);
     ShotTrace r;
     const int maxTicks = int(kMaxFlight / kTick);
     for (int i = 0; i < maxTicks; ++i) {
         Hit hit;
-        const Step s = stepProjectile(p, hit);
+        const Step s = stepProjectile(p, hit, world ? *world : terrain_);
         if (path) {
             path->push_back(p.x);
             path->push_back(p.y);
@@ -421,19 +493,8 @@ void Match::stepFlight() {
     std::vector<Projectile> spawned;
     for (size_t i = 0; i < projectiles_.size();) {
         Projectile& p = projectiles_[i];
-        const bool wasBoring = p.boring;
         Hit hit;
-        const Step s = stepProjectile(p, hit);
-        if (wasBoring && (!p.boring || s != Step::Flying)) {
-            terrain_.carveLine(p.boreX, p.boreY, p.x, p.y, 4.f);
-            Event e;
-            e.type = EventType::Bore;
-            e.x = p.x;
-            e.y = p.y;
-            e.tank = p.owner;
-            e.material = sampleMaterial(p.x, p.y);
-            push(e);
-        }
+        const Step s = stepProjectile(p, hit, terrain_);
         bool remove = false;
         if (s == Step::Impact) {
             explodeProjectile(p, hit);
@@ -458,7 +519,6 @@ void Match::split(const Projectile& p, std::vector<Projectile>& out) {
         Projectile b = p;
         b.id = nextId_++;
         b.bomblet = true;
-        b.boring = false;
         b.vx += kSpreadX[k];
         b.vy += kSpreadY[k];
         out.push_back(b);
@@ -485,11 +545,17 @@ uint8_t Match::sampleMaterial(float x, float y) const {
 
 void Match::explodeProjectile(const Projectile& p, const Hit& hit) {
     const WeaponInfo& wi = kWeapons[p.weapon];
-    const float r = p.bomblet ? kBombletRadius : wi.radius;
+    float r = p.bomblet ? kBombletRadius : wi.radius;
     const float dmg = p.bomblet ? kBombletDamage : wi.damage;
-    if (p.weapon != int(Weapon::Mud)) {
+    if (explosive(p.weapon)) {
         blast(hit.x, hit.y, r, dmg, p.owner, hit.tank, p.weapon);
         return;
+    }
+    // A scoop's ball is as big as the mud it picked up.
+    int volume = int(kPi * r * r * 0.85f);
+    if (p.weapon == int(Weapon::Scoop)) {
+        volume = p.load;
+        r = std::max(4.f, std::sqrt(float(volume) / (kPi * 0.85f)));
     }
     // Mud ball: most of it lands as a heap, the rest splashes around.
     Event e;
@@ -506,7 +572,6 @@ void Match::explodeProjectile(const Projectile& p, const Hit& hit) {
     // The whole ball always lands: whatever did not fit in the heap (the part
     // that would be underground) splashes out around it, and at least a
     // quarter splashes anyway.
-    const int volume = int(kPi * r * r * 0.85f);
     grains_.clear();
     for (int k = 0; k < 64; ++k) {
         const float a = rng_.uniform(-kPi + 0.25f, -0.25f);
@@ -514,7 +579,9 @@ void Match::explodeProjectile(const Projectile& p, const Hit& hit) {
         grains_.push_back(Grain{int16_t(std::floor(hit.x + std::cos(a) * d)), int16_t(std::floor(hit.y + std::sin(a) * d)),
                                 uint8_t(kMudFirst + rng_.below(kShades))});
     }
-    throwDirt(hit.x, r, grains_, std::max(volume - added, volume / 4), 55.f, 190.f);
+    // A scoop only throws what it picked up, so no mud is made or lost.
+    const int splash = p.weapon == int(Weapon::Scoop) ? std::max(0, volume - added) : std::max(volume - added, volume / 4);
+    throwDirt(hit.x, r, grains_, splash, 55.f, 190.f);
     if (hit.tank >= 0) damage(hit.tank, dmg, p.owner);
     lastBlast_ = clock_;
 }
@@ -635,12 +702,16 @@ void Match::stepSettle() {
     if (terrain_.settling() || !clods_.empty()) return;
     settleAcc_ = 0.f;
     for (const Tank& t : tanks_)
-        if (t.falling) return;
+        if (t.falling || t.sliding) return;
     if (phaseTime_ < 0.1f) return;
     afterSettle();
 }
 
 void Match::afterSettle() {
+    // Whoever's shot covered a tank gets the credit if it suffocates.
+    for (int k = 0; k < playerCount(); ++k)
+        if (size_t(k) < coveredAtTurn_.size() && !coveredAtTurn_[size_t(k)] && covered(k) && shooter_ >= 0)
+            tanks_[size_t(k)].buriedBy = shooter_;
     for (const Tank& t : tanks_)
         if (t.alive && t.health <= 0.f) {
             setPhase(Phase::Dying);
@@ -680,13 +751,95 @@ bool Match::supported(const Tank& t) const {
     return false;
 }
 
+// Columns under the treads with ground close below the tread row (a gentle
+// slope still counts as footing). Returns how many have it; `left` and
+// `right` count those left and right of the middle column.
+int Match::footingSides(const Tank& t, int& left, int& right) const {
+    const int y = int(t.y);
+    const int x0 = int(std::floor(t.x - kTreadHalfW)), x1 = int(std::floor(t.x + kTreadHalfW));
+    const int mid = int(std::floor(t.x));
+    int count = 0;
+    left = right = 0;
+    for (int x = x0; x <= x1; ++x) {
+        bool ground = y >= kWorldH;
+        for (int d = 0; d <= kFootDepth && !ground; ++d) ground = terrain_.solid(x, y + d);
+        if (!ground) continue;
+        ++count;
+        if (x < mid) ++left;
+        else if (x > mid) ++right;
+    }
+    return count;
+}
+
+float Match::footing(int tank) const {
+    const Tank& t = tanks_[size_t(tank)];
+    int l = 0, r = 0;
+    const int count = footingSides(t, l, r);
+    const int width = int(std::floor(t.x + kTreadHalfW)) - int(std::floor(t.x - kTreadHalfW)) + 1;
+    return float(count) / float(width);
+}
+
+// A tank with less than half its base on the ground slides toward the side
+// with less ground under it, following the ground down, until it has a
+// proper footing again, runs into a wall, or goes over the edge and falls.
+void Match::slide(int tank) {
+    Tank& t = tanks_[size_t(tank)];
+    if (!t.alive || footing(tank) >= 0.5f) {
+        endSlide(tank);
+        return;
+    }
+    int l = 0, r = 0;
+    footingSides(t, l, r);
+    if (l == r) {  // balanced on a point in the middle: tip toward the downhill side
+        const int dl = terrain_.surface(int(t.x - kTreadHalfW)), dr = terrain_.surface(int(t.x + kTreadHalfW));
+        if (dl == dr) return;
+        l = dl < dr ? 1 : 0;
+        r = 1 - l;
+    }
+    const float dir = l < r ? -1.f : 1.f;
+    t.sliding = true;
+    t.slideSpeed = std::min(t.slideSpeed + 360.f * kTick, 150.f);
+    t.slideAcc += t.slideSpeed * kTick;
+    while (t.slideAcc >= 1.f) {
+        t.slideAcc -= 1.f;
+        const int ahead = int(std::floor(t.x + dir * (kTankHalfW + 1.f)));
+        bool wall = false;
+        for (int y = int(t.y) - int(kTankH); y < int(t.y) - 2 && !wall; ++y) wall = terrain_.solid(ahead, y);
+        if (wall) {
+            endSlide(tank);
+            return;
+        }
+        t.x += dir;
+        int drop = 0;
+        while (drop < 2 && !supported(t)) {
+            t.y += 1.f;
+            ++drop;
+        }
+        t.slid += std::sqrt(1.f + float(drop * drop));
+        if (!supported(t) || footing(tank) >= 0.5f) break;  // falls from here, or has its footing back
+    }
+}
+
+// A slide costs one point of health per pixel slid, credited to whoever's
+// shot set it off.
+void Match::endSlide(int tank) {
+    Tank& t = tanks_[size_t(tank)];
+    const float dist = t.slid;
+    t.sliding = false;
+    t.slideSpeed = t.slideAcc = t.slid = 0.f;
+    if (!t.alive || dist < 0.5f) return;
+    damage(tank, std::round(dist), shooter_ >= 0 ? shooter_ : tank);
+}
+
 void Match::updateTanks() {
     for (size_t i = 0; i < tanks_.size(); ++i) {
         Tank& t = tanks_[i];
         if (supported(t)) {
             if (t.falling) land(int(i));
+            slide(int(i));
             continue;
         }
+        if (t.sliding) endSlide(int(i));  // slid over an edge: it falls from here
         if (!t.falling) {
             t.falling = true;
             t.fallFrom = t.y;

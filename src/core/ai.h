@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/rng.h"
+#include "core/terrain.h"
 
 namespace mud {
 
@@ -43,7 +44,7 @@ private:
 
     float evaluate(const Match& m, float angle, float power) const;
     void consider(const Cand& c);
-    void advance();
+    void advance(const Match& m);
 
     Stage stage_ = Stage::Idle;
     int tank_ = -1;
@@ -54,6 +55,8 @@ private:
     Cand bestRefined_{90.f, 50.f, 1e30f};
     float noiseAngle_ = 0.f, noisePower_ = 0.f;
     Plan plan_;
+    bool scooping_ = false;  // digging out: shots are traced over the ground as it will be after the scoop
+    Terrain afterScoop_;
 };
 
 }  // namespace mud

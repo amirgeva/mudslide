@@ -251,7 +251,7 @@ void Game::configureShowcase() {
 
 // Matches are deterministic, so seeds can be auditioned headlessly: the one
 // whose first `seconds` pack in the most (a heavy blast, a cluster burst, a
-// mud ball, a tank falling, a shot drilling out of dirt, a tank destroyed)
+// mud ball, a tank falling, a tank destroyed)
 // is the one the recording will replay exactly.
 Game::Showcase Game::pickShowcase(float seconds) const {
     Showcase best;
@@ -260,7 +260,7 @@ Game::Showcase Game::pickShowcase(float seconds) const {
         Match m(setupFromSettings(seed));
         Showcase s;
         s.seed = seed;
-        float last = 0.f, split = -1.f, death = -1.f, fall = -1.f, bore = -1.f;
+        float last = 0.f, split = -1.f, death = -1.f, fall = -1.f;
         int hits = 0;
         while (m.clock() < seconds && m.phase() != Phase::RoundOver) {
             m.update(1.f / 30.f);
@@ -278,7 +278,6 @@ Game::Showcase Game::pickShowcase(float seconds) const {
                     case EventType::TankLand:
                         if (e.r >= 20.f) first(fall);
                         break;
-                    case EventType::Bore: first(bore); break;
                     case EventType::TankHit: ++hits; break;
                     default: break;
                 }
@@ -288,7 +287,7 @@ Game::Showcase Game::pickShowcase(float seconds) const {
         // Bright daytime maps show the game off best.
         const float themeBonus = m.theme() == 0 || m.theme() == 1 ? 4.5f : m.theme() == 2 ? 1.5f : 0.f;
         const float score = 6.f * has(s.mudAt) + 2.f * has(s.heavyAt) + 2.f * has(split) + 4.f * has(death) +
-                            has(fall) + has(bore) + 0.2f * float(std::min(hits, 10)) - 0.04f * last + themeBonus;
+                            has(fall) + 0.2f * float(std::min(hits, 10)) - 0.04f * last + themeBonus;
         if (score > bestScore) {
             bestScore = score;
             s.length = std::max(14.f, last + 3.5f);
@@ -625,6 +624,7 @@ void Game::playKey(SDL_Keycode key, bool repeat) {
         case SDLK_2:
         case SDLK_3:
         case SDLK_4:
+        case SDLK_5:
             m.selectWeapon(int(key - SDLK_1));
             audio_.play(Sfx::Tick);
             break;
@@ -731,9 +731,17 @@ void Game::consumeEvents(Match& m, bool sound) {
                 lastShot_[size_t(e.tank)].clear();
                 break;
             }
-            case EventType::Bore:
+            case EventType::Scoop:
                 play(Sfx::Bore);
-                dust(e.x, e.y, 16, e.material);
+                dust(e.x, e.y, 10 + int(std::sqrt(e.amount)), kMudFirst + 4);
+                break;
+            case EventType::Backfire:
+                if (sound) showCaption(playerName(e.tank) + "'S SHOT BACKFIRED IN THE DIRT", 2.f);
+                break;
+            case EventType::Suffocate:
+                play(Sfx::Thud, 0.6f);
+                dust(e.x, e.y, 8, kMudFirst + 2);
+                if (sound) showCaption(playerName(e.tank) + " IS SUFFOCATING UNDER THE MUD", 2.f);
                 break;
             case EventType::Split:
                 play(Sfx::Split);
@@ -1253,8 +1261,10 @@ void Game::renderShots(const Match& m, const View& v) {
             drawText(MUD_ARROW_UP, int(v.x(p.x)), int(v.oy) + 15 * u, u, rgba(255, 255, 255, 220), 0);
             continue;
         }
-        const bool mud = p.weapon == int(Weapon::Mud);
-        const float size = mud ? 9.f : p.bomblet ? 4.5f : p.weapon == int(Weapon::Heavy) ? 8.f : p.weapon == int(Weapon::Cluster) ? 7.f : 6.f;
+        const bool mud = !explosive(p.weapon);
+        const float size = p.weapon == int(Weapon::Scoop) ? std::clamp(3.f + std::sqrt(float(p.load)) * 0.16f, 4.f, 9.f)
+                           : mud                          ? 9.f
+                           : p.bomblet ? 4.5f : p.weapon == int(Weapon::Heavy) ? 8.f : p.weapon == int(Weapon::Cluster) ? 7.f : 6.f;
         if (!mud) {
             const float g = size * 2.8f * v.s;
             SDL_SetTextureBlendMode(dot_, SDL_BLENDMODE_ADD);
@@ -1352,14 +1362,25 @@ void Game::renderHud(const Match& m, const View& v) {
     const int by = int(top + height) - 10 * u;
     fillRect(left, float(by - 2 * u), width, float(10 * u), rgba(10, 8, 6, 120));
     std::string help;
+    SDL_Color helpColor = grey;
     if (m.phase() == Phase::Aiming) {
-        if (m.isCpu(a))
+        const bool canScoop = m.available(a, int(Weapon::Scoop));
+        if (m.isCpu(a)) {
             help = name + " (" + controlName(m.control(a)) + ") IS AIMING...";
-        else
+        } else if (m.covered(a)) {
+            help = "BURIED! -" + std::to_string(int(kSuffocation)) + " HP EVERY TURN." +
+                   (canScoop ? "  5 MUD SCOOP DIGS YOU OUT" : "");
+            helpColor = rgba(255, 170, 120);
+        } else if (m.buried(a) && explosive(t.weapon)) {
+            help = std::string("MUZZLE IN THE DIRT: A SHELL WILL BACKFIRE.") +
+                   (canScoop ? "  5 MUD SCOOP CLEARS IT" : "  AIM INTO THE OPEN");
+            helpColor = rgba(255, 170, 120);
+        } else {
             help = MUD_ARROW_LEFT MUD_ARROW_RIGHT " AIM   " MUD_ARROW_UP MUD_ARROW_DOWN
                    " POWER   SHIFT FINE   TAB WEAPON   SPACE FIRE   ESC PAUSE   F1 HELP";
+        }
     }
-    if (!help.empty()) drawText(help, int(left) + 6 * u, by, u, grey);
+    if (!help.empty()) drawText(help, int(left) + 6 * u, by, u, helpColor);
     drawText("ROUND " + std::to_string(m.round()) + "/" + std::to_string(m.rounds()), int(left + width) - 6 * u, by, u, grey, 1);
 }
 
@@ -1434,7 +1455,7 @@ void Game::renderHelp() {
         {MUD_ARROW_LEFT MUD_ARROW_RIGHT "  A D", "TURN THE BARREL"},
         {MUD_ARROW_UP MUD_ARROW_DOWN "  W S", "SHOT POWER"},
         {"SHIFT", "FINE ADJUSTMENT"},
-        {"TAB  Q E  1-4", "CHOOSE WEAPON"},
+        {"TAB  Q E  1-5", "CHOOSE WEAPON"},
         {"SPACE  ENTER", "FIRE"},
         {"ESC", "PAUSE / BACK"},
         {"M", "SOUND ON / OFF"},

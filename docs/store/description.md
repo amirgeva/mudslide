@@ -2,7 +2,7 @@
 
 Two to four tanks face off across rolling hills. On your turn, set your barrel's angle and your shot's power, read the wind, and fire. Then watch the landscape react. Every blast tears out a crater and throws the dirt into the air. It rains back down as loose soil that piles up and slides downhill. Undercut a ridge and it collapses, taking any tank perched on top along for the ride.
 
-And then there's the mud. Lob a Mud Ball onto a rival and it lands as a heavy, slumping heap that buries whatever is underneath. A buried tank can still shoot, but its shells have to drill their way out of the muck and lose power as they go.
+And then there's the mud. Lob a Mud Ball onto a rival and it lands as a heavy, slumping heap that buries whatever is underneath. A buried tank is in trouble: it suffocates a little more every turn, and a shell fired from inside the muck blows up in its own barrel. The way out is the Mud Scoop: dig the mud off yourself and fling it at whoever put it there.
 
 **Features**
 - Local multiplayer for 2–4 players on one keyboard. Play friends, the computer, or any mix of the two.
@@ -19,6 +19,7 @@ And then there's the mud. Lob a Mud Ball onto a rival and it lands as a heavy, s
 - **Heavy Shell:** a huge blast that throws dirt everywhere (2 per round)
 - **Cluster:** bursts into five bomblets at the top of its arc (2 per round)
 - **Mud Ball:** buries whatever it lands on (3 per round)
+- **Mud Scoop:** digs up the mud and loose dirt around your tank and throws it (unlimited, whenever there is mud to scoop)
 
 **Winning**
 The last tank standing wins the round. Most round wins takes the match, with kills as the tiebreaker.
@@ -26,7 +27,7 @@ The last tank standing wins the round. Most round wins takes the match, with kil
 **Controls**
 - Left / Right or A / D: aim the barrel
 - Up / Down or W / S: shot power (hold Shift for fine adjustment)
-- Tab, Q / E or 1–4: choose a weapon
+- Tab, Q / E or 1–5: choose a weapon
 - Space or Enter: fire
 - Esc: pause
 - F1: show all keys

@@ -86,8 +86,13 @@ public:
     // Explosion crater; returns the number of cells removed, and lists them
     // in `removed` when given (for the dirt thrown into the air).
     int carve(float cx, float cy, float r, std::vector<Grain>* removed = nullptr);
-    void carveLine(float x0, float y0, float x1, float y1, float r);  // a bored tunnel
-    int addMud(float cx, float cy, float r);                          // fills air in a disc; returns cells added
+    int addMud(float cx, float cy, float r);  // fills air in a disc; returns cells added
+    // Mud and loose earth (never the ground's own layers) within r of
+    // (cx, cy) and above row yEnd: scoopable() counts them, up to `capacity`;
+    // scoop() removes up to `capacity` of them, nearest first, and returns
+    // how many it took.
+    int scoopable(float cx, float cy, float r, int yEnd, int capacity) const;
+    int scoop(float cx, float cy, float r, int yEnd, int capacity);
     // Drops `cells` grains of `color` into the air pockets nearest (x, y),
     // e.g. where a flying clod of dirt lands. Returns the number placed.
     int deposit(float x, float y, uint8_t color, int cells);
