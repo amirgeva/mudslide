@@ -204,11 +204,11 @@ distro in `WSL_DISTRO`), copies the package to `dist/` and, only with
 tools/build_deb.sh --install-deps            # on Debian/Ubuntu; installs missing build tools with sudo
 tools/release_linux.sh                       # on Windows: build in WSL, copy to dist/
 tools/release_linux.sh --upload              # ... and upload to tools/release/itch-target
-sudo apt install ./mudslide_1.0.0-1_amd64.deb    # install the package
+sudo apt install ./mudslide_1.1.0-1_amd64.deb    # install the package
 ```
 
 Each new version needs a `debian/changelog` entry that matches the CMake
-version (`dch -v 1.0.1-1`). The script stops if they differ.
+version (`dch -v 1.1.1-1`). The script stops if they differ.
 
 ## Tests
 

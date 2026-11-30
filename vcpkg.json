@@ -1,6 +1,6 @@
 {
   "name": "mudslide",
-  "version-string": "1.0.0",
+  "version-string": "1.1.0",
   "description": "Turn-based artillery duel on destructible, sliding mud hills.",
   "dependencies": [
     "sdl2"

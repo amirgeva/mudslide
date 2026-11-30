@@ -1,3 +1,13 @@
+mudslide (1.1.0-1) UNRELEASED; urgency=medium
+
+  * New weapon: the Mud Scoop digs a buried tank out and throws the mud.
+  * A completely covered tank suffocates, losing health every turn.
+  * A shell fired from inside dirt backfires on the shooter.
+  * A tank with less than half its treads on the ground slides off,
+    losing health as it slides.
+
+ -- Amir Geva <amirgeva@gmail.com>  Mon, 30 Nov 2026 18:16:25 +0200
+
 mudslide (1.0.0-1) UNRELEASED; urgency=medium
 
   * Initial Debian package.

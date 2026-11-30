@@ -29,7 +29,7 @@ SHOT_SIZE=1280x720
 SHOTS=(
   "01-menu|--scene menu --seed 9"
   "02-aiming|--scene aim --human --players 2 --seed 9"
-  "03-mud-ball|--scene flight --seed 2 --turns 6"
+  "03-mud-ball|--scene flight --seed 58 --turns 4"
   "04-blast|--scene debris --seed 4 --turns 4"
   "05-buried|--scene aim --seed 3 --turns 14"
   "06-scores|--scene round --seed 7"
