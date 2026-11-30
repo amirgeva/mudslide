@@ -4,6 +4,7 @@
 // earth. Explosions carve holes; anything left hanging then falls straight
 // down, and wet mud also slumps sideways down slopes like a landslide.
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

@@ -1,0 +1,5 @@
+mudslide (1.0.0-1) UNRELEASED; urgency=medium
+
+  * Initial Debian package.
+
+ -- Amir Geva <amirgeva@gmail.com>  Mon, 23 Nov 2026 19:24:39 +0200

@@ -87,10 +87,14 @@ if(MUD_BUILD_GAME)
     src/app/save.cpp
   )
 
-  if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
-    # Embed the procedurally drawn icon in the .exe.
+  # Draws the app icon at build time: a .ico for Windows, PNGs for Linux.
+  if((WIN32 OR (UNIX AND NOT APPLE)) AND NOT CMAKE_CROSSCOMPILING)
     add_executable(mud_icongen tools/icongen.cpp)
     target_link_libraries(mud_icongen PRIVATE mud_art)
+  endif()
+
+  if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+    # Embed the procedurally drawn icon in the .exe.
     set(ICON_FILE ${CMAKE_CURRENT_BINARY_DIR}/mudslide.ico)
     add_custom_command(
       OUTPUT ${ICON_FILE}
@@ -120,5 +124,34 @@ if(MUD_BUILD_GAME)
     endif()
   endif()
 
-  install(TARGETS mudslide RUNTIME DESTINATION bin)
+  # Installation, used by the Debian package (debian/) and "cmake --install".
+  # Debian puts games in /usr/games: configure with -DCMAKE_INSTALL_BINDIR=games.
+  include(GNUInstallDirs)
+  install(TARGETS mudslide RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+  if(UNIX AND NOT APPLE)
+    # Desktop entry, AppStream metadata, man page and icons for Linux desktops.
+    configure_file(data/mudslide.desktop.in mudslide.desktop @ONLY)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mudslide.desktop
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES data/io.github.amirgeva.mudslide.metainfo.xml
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+    install(FILES data/mudslide.6 DESTINATION ${CMAKE_INSTALL_MANDIR}/man6)
+
+    if(TARGET mud_icongen)
+      set(MUD_ICONS)
+      foreach(size 16 24 32 48 64 128 256)
+        set(png ${CMAKE_CURRENT_BINARY_DIR}/icons/${size}x${size}/mudslide.png)
+        add_custom_command(
+          OUTPUT ${png}
+          COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/icons/${size}x${size}
+          COMMAND mud_icongen ${png} ${size}
+          DEPENDS mud_icongen
+          COMMENT "Drawing ${size}x${size} icon")
+        list(APPEND MUD_ICONS ${png})
+        install(FILES ${png} DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps)
+      endforeach()
+      add_custom_target(mud_icons ALL DEPENDS ${MUD_ICONS})
+    endif()
+  endif()
 endif()

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mudslide
+GenericName=Artillery Game
+Comment=Turn-based tank artillery on destructible, sliding hills
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/mudslide
+Icon=mudslide
+Terminal=false
+Categories=Game;StrategyGame;
+Keywords=artillery;tanks;turn-based;multiplayer;mud;
+StartupNotify=false
+SingleMainWindow=true

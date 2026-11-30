@@ -5,6 +5,7 @@
 // whole matches can be simulated headlessly (see tests/test_core.cpp).
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>

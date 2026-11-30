@@ -1,0 +1,2 @@
+# Keep build trees out of the source package.
+extend-diff-ignore = "(^|/)(build|build-[^/]*|dist)/"

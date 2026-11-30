@@ -49,7 +49,8 @@ pick a line and **Left / Right** to change it:
 * **Wind:** Off, Calm, Breezy or Gale.
 
 Your choices are saved in `settings.ini` in the per-user folder SDL picks
-(on Windows, `%APPDATA%\Mudslide\Mudslide\`).
+(on Windows, `%APPDATA%\Mudslide\Mudslide\`; on Linux,
+`~/.local/share/Mudslide/Mudslide/`).
 
 ### Rules
 
@@ -141,8 +142,11 @@ cmake --build build -j
 ./build/mudslide
 ```
 
-The game has been built and tested on Windows only. The Linux and macOS steps
-use only SDL2 and the standard library, but have not been tried yet.
+The game is developed on Windows and also builds and runs on Linux (GCC 11
+and SDL 2.0.20 on Ubuntu 22.04; its package also runs on 24.04 and 26.04).
+On Linux, `cmake --install build` also installs a desktop entry, the icons
+and a man page. The macOS steps use only SDL2 and the standard library, but
+have not been tried yet.
 
 ### Windows release and itch.io
 
@@ -163,6 +167,32 @@ tools/release_windows.sh --upload            # ... and upload to tools/release/i
 
 The version comes from `project(Mudslide VERSION ...)` in `CMakeLists.txt`
 and is shown on the menu.
+
+### Linux package (.deb)
+
+`debian/` packages the game for Debian and Ubuntu: `/usr/games/mudslide`, a
+desktop entry, AppStream metadata, a man page and the icon in seven sizes,
+drawn at build time by `mud_icongen`. `tools/build_deb.sh` builds it on Debian
+or Ubuntu. It makes the upstream tarball from the files git tracks, runs
+`dpkg-buildpackage` (which also runs the tests) in a clean tree, and checks
+the `.deb`: no missing libraries, and the game renders a frame off-screen.
+The package's library dependencies come from the system that builds it, so
+build on the oldest release you want to support. A build on Ubuntu 22.04
+installs on 22.04 and newer.
+
+From Windows, `tools/release_linux.sh` runs it in WSL (`Ubuntu-22.04`, or the
+distro in `WSL_DISTRO`), copies the package to `dist/` and, only with
+`--upload`, pushes it to the itch.io `linux-deb` channel:
+
+```sh
+tools/build_deb.sh --install-deps            # on Debian/Ubuntu; installs missing build tools with sudo
+tools/release_linux.sh                       # on Windows: build in WSL, copy to dist/
+tools/release_linux.sh --upload              # ... and upload to tools/release/itch-target
+sudo apt install ./mudslide_1.0.0-1_amd64.deb    # install the package
+```
+
+Each new version needs a `debian/changelog` entry that matches the CMake
+version (`dch -v 1.0.1-1`). The script stops if they differ.
 
 ## Tests
 
@@ -240,8 +270,11 @@ first blast after the mud ball has landed, with the logo over it.
 src/core/   terrain, match rules and ballistics, computer players (no SDL dependency)
 src/gfx/    software rasterizer, procedural art and themes, 5x7 pixel font (no SDL dependency)
 src/app/    SDL2 game: menu, input, rendering and effects, synthesized audio, settings
-tools/      icongen (app icon as a Windows .ico at build time), make_media.sh (clip, screenshots, covers),
-            release_windows.sh and release/ (Windows package and itch.io upload)
+tools/      icongen (app icon at build time: .ico for Windows, PNGs for Linux), make_media.sh (clip,
+            screenshots, covers), release_windows.sh and release/ (Windows package and itch.io upload),
+            build_deb.sh and release_linux.sh (Linux .deb and itch.io upload)
+data/       Linux desktop entry, AppStream metadata and man page
+debian/     Debian/Ubuntu packaging
 tests/      headless simulation tests
 docs/       gameplay.mp4, gameplay.gif, cover.png, screenshot.png
 docs/store/ itch.io page: tagline, description, cover, screenshots

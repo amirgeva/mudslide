@@ -6,6 +6,7 @@
 // never stalls a frame. Skill decides how much aiming error is added; the
 // error shrinks with each shot at the same target, as if correcting.
 
+#include <cstddef>
 #include <vector>
 
 #include "core/rng.h"
